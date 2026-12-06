@@ -1,6 +1,8 @@
 
 FROM php:8.2-apache
 
+RUN echo "ServerName localhost" >> /etc/apache2/apache2.conf
+
 RUN a2dismod mpm_event mpm_worker mpm_prefork || true \
     && rm -f /etc/apache2/mods-enabled/mpm_*.load \
               /etc/apache2/mods-enabled/mpm_*.conf \
