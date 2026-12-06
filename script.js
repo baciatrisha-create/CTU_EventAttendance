@@ -1,10 +1,14 @@
 
 // =====================================
 // CTU-DAANBANTAYAN EVENT ATTENDANCE SYSTEM
-// CLEANED AND CONSOLIDATED JAVASCRIPT
+// CLEANED AND FIXED JAVASCRIPT
 // =====================================
 
-const $ = (id) => document.getElementById(id);
+const $ = id => document.getElementById(id);
+
+// =====================================
+// DEPARTMENTS AND PROGRAMS
+// =====================================
 
 const departments = {
     "Department of Education": [
@@ -23,30 +27,26 @@ const departments = {
     ]
 };
 
-let accounts = [
-    {
-        id: "ADMIN-001",
-        name: "Administrator",
-        email: "admin@ctu.demo",
-        role: "admin",
-        department: "Administration",
-        program: "—",
-        year: "—",
-        section: "—"
-    }
-];
+// =====================================
+// GLOBAL VARIABLES
+// =====================================
 
 let selectedAccount = "user";
+
 let events = [];
 let records = [];
 let currentUser = null;
+
 let calendarDate = new Date();
 let filteredRecords = [];
 
 let projectorWindow = null;
+
 let html5QrCode = null;
 let scannerRunning = false;
 let processingQR = false;
+
+let csrfToken = null;
 
 
 // =====================================
@@ -55,6 +55,7 @@ let processingQR = false;
 
 function on(id, event, callback) {
     const element = $(id);
+
     if (element) {
         element.addEventListener(event, callback);
     }
@@ -83,16 +84,41 @@ function today() {
 function pretty(date) {
     if (!date) return "—";
 
-    return new Date(date + "T00:00:00").toLocaleDateString("en", {
+    const value = String(date).slice(0, 10);
+
+    return new Date(value + "T00:00:00").toLocaleDateString("en", {
         month: "short",
         day: "numeric",
         year: "numeric"
     });
 }
 
+function statusLabel(record) {
+    return record.is_late ? record.status + " (Late)" : record.status;
+}
+
+function formatTime(value) {
+    if (!value) return "—";
+
+    // Accepts "HH:MM:SS" or "YYYY-MM-DD HH:MM:SS".
+    const date = new Date("2000-01-01T" + String(value).slice(-8));
+
+    if (Number.isNaN(date.getTime())) {
+        return value;
+    }
+
+    return date.toLocaleTimeString("en", {
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: true
+    });
+}
+
 function showPage(page) {
     ["loginPage", "registerPage", "appPage"].forEach(id => {
-        if ($(id)) $(id).classList.add("hidden");
+        if ($(id)) {
+            $(id).classList.add("hidden");
+        }
     });
 
     if ($(page)) {
@@ -106,11 +132,133 @@ function showMessage(id, message) {
     }
 }
 
+function isAdmin() {
+    return currentUser?.role === "admin";
+}
+
+function isStaff() {
+    return ["organizer", "adviser"].includes(currentUser?.role);
+}
+
+// Administrators, organizers, and advisers.
+function isManager() {
+    return isAdmin() || isStaff();
+}
+
+// FIX: Faculty accounts use role "user".
+// Identify faculty using user_type instead.
+function isFaculty() {
+    return currentUser?.user_type === "faculty";
+}
+
+function isStudent() {
+    return String(currentUser?.user_type || "").toLowerCase() === "student";
+}
+
+// =====================================
+// HELPERS FOR THE STUDENT DASHBOARD
+// =====================================
+
+// Is this event meant for the person who is logged in?
+// (Same rules as the server. Admins and staff see every event.)
+function isEventForMe(event) {
+    if (!currentUser || isManager()) return true;
+
+    const type = String(currentUser.user_type || "").toLowerCase();
+    const target = event.target;
+
+    if (target === "All Students") return type === "student";
+    if (target === "All Faculty") return type === "faculty";
+
+    if (target === "All Students and Faculty") {
+        return ["student", "faculty"].includes(type);
+    }
+
+    if (Object.keys(departments).includes(target)) {
+        return currentUser.department === target;
+    }
+
+    return currentUser.program === target;
+}
+
+function countdownLabel(date) {
+    const now = new Date();
+    now.setHours(0, 0, 0, 0);
+
+    const days = Math.round(
+        (new Date(date + "T00:00:00") - now) / 86400000
+    );
+
+    if (days <= 0) return "Today";
+    if (days === 1) return "Tomorrow";
+
+    return "In " + days + " days";
+}
+
+// Start time plus grace period, for example "8:15 AM".
+function lateAfterLabel(event) {
+    if (!event.start_time) return "";
+
+    const [hour, minute] = event.start_time.split(":").map(Number);
+
+    return new Date(
+        2000, 0, 1, hour, minute + Number(event.grace_minutes || 0)
+    ).toLocaleTimeString("en", {
+        hour: "numeric",
+        minute: "2-digit",
+        hour12: true
+    });
+}
+
+// =====================================
+// CSRF TOKEN
+// =====================================
+
+async function getCsrfToken() {
+    if (csrfToken) {
+        return csrfToken;
+    }
+
+    const response = await fetch(
+        "api/auth.php?action=csrf",
+        {
+            method: "GET",
+            credentials: "same-origin",
+            cache: "no-store",
+            headers: {
+                "Accept": "application/json"
+            }
+        }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok || !data.success || !data.csrf_token) {
+        throw new Error(
+            data.message || "Unable to get security token."
+        );
+    }
+
+    csrfToken = data.csrf_token;
+
+    return csrfToken;
+}
+
+
+// =====================================
+// CENTRALIZED API REQUEST
+// =====================================
+
 async function apiRequest(url, method = "GET", body = null) {
+    method = method.toUpperCase();
+
     const options = {
         method,
         credentials: "same-origin",
-        headers: {}
+        cache: "no-store",
+        headers: {
+            "Accept": "application/json"
+        }
     };
 
     if (body !== null) {
@@ -118,20 +266,39 @@ async function apiRequest(url, method = "GET", body = null) {
         options.body = JSON.stringify(body);
     }
 
-    const response = await fetch(url, options);
+    if (method === "POST") {
+        const token = await getCsrfToken();
 
-    const text = await response.text();
+        options.headers["X-CSRF-Token"] = token;
+    }
+
+    const response = await fetch(url, options);
+    const responseText = await response.text();
 
     let data;
 
     try {
-        data = JSON.parse(text);
+        data = JSON.parse(responseText);
     } catch {
-        throw new Error("Invalid server response. Check your PHP files.");
+        console.error("Invalid API response:", responseText);
+
+        throw new Error(
+            "Invalid server response. Please check your PHP files."
+        );
     }
 
     if (!response.ok || !data.success) {
-        throw new Error(data.message || "Request failed.");
+        // A failed CSRF validation may require a fresh token.
+        if (
+            response.status === 403 &&
+            String(data.message || "").toLowerCase().includes("csrf")
+        ) {
+            csrfToken = null;
+        }
+
+        throw new Error(
+            data.message || "Request failed."
+        );
     }
 
     return data;
@@ -147,14 +314,20 @@ function populatePrograms(department, select) {
 
     select.innerHTML =
         '<option value="">Select program</option>' +
-        (departments[department] || []).map(program =>
-            `<option value="${safe(program)}">${safe(program)}</option>`
-        ).join("");
+        (departments[department] || []).map(program => `
+            <option value="${safe(program)}">
+                ${safe(program)}
+            </option>
+        `).join("");
 }
 
 on("regDepartment", "change", event => {
-    populatePrograms(event.target.value, $("regProgram"));
+    populatePrograms(
+        event.target.value,
+        $("regProgram")
+    );
 });
+
 
 function updateRegistrationType() {
     if (!$("regUserType")) return;
@@ -162,7 +335,9 @@ function updateRegistrationType() {
     const faculty = $("regUserType").value === "faculty";
 
     if ($("regIdLabel")) {
-        $("regIdLabel").textContent = faculty ? "Faculty ID" : "Student ID";
+        $("regIdLabel").textContent = faculty
+            ? "Faculty ID"
+            : "Student ID";
     }
 
     if ($("regId")) {
@@ -190,7 +365,10 @@ function updateRegistrationType() {
 
 on("regUserType", "change", updateRegistrationType);
 
-updateRegistrationType();
+
+// =====================================
+// ACCOUNT TYPE SELECTION
+// =====================================
 
 function setAccountSelection(type) {
     selectedAccount = type;
@@ -199,7 +377,11 @@ function setAccountSelection(type) {
         const active = button.dataset.account === type;
 
         button.classList.toggle("active", active);
-        button.setAttribute("aria-pressed", String(active));
+
+        button.setAttribute(
+            "aria-pressed",
+            String(active)
+        );
     });
 
     const isUser = type === "user";
@@ -229,6 +411,11 @@ document.querySelectorAll(".account-toggle-btn").forEach(button => {
     });
 });
 
+
+// =====================================
+// PAGE NAVIGATION
+// =====================================
+
 on("showRegister", "click", event => {
     event.preventDefault();
     showPage("registerPage");
@@ -238,11 +425,17 @@ on("backToLogin", "click", () => {
     showPage("loginPage");
 });
 
+
+// =====================================
+// REGISTER FORM
+// =====================================
+
 on("registerForm", "submit", async event => {
     event.preventDefault();
 
     const password = $("regPassword").value;
     const confirmPassword = $("regConfirmPassword").value;
+
     const faculty = $("regUserType").value === "faculty";
 
     if (password.length < 8) {
@@ -260,6 +453,7 @@ on("registerForm", "submit", async event => {
         full_name: $("regName").value.trim(),
         email: $("regEmail").value.trim().toLowerCase(),
         password,
+        phone: $("regPhone").value.trim(),
         user_type: faculty ? "faculty" : "student",
         department: $("regDepartment").value,
         program: $("regProgram").value,
@@ -305,7 +499,8 @@ document.addEventListener("click", event => {
     const show = input.type === "password";
 
     input.type = show ? "text" : "password";
-    button.innerHTML = show ? "🙈" : "👁";
+
+    button.classList.toggle("is-visible", show);
 
     button.setAttribute(
         "aria-label",
@@ -328,6 +523,15 @@ on("loginForm", "submit", async event => {
         ? "admin"
         : "user";
 
+    const userType = expectedRole === "user"
+        ? $("loginUserType")?.value
+        : "";
+
+    if (expectedRole === "user" && !userType) {
+        alert("Please select Student or Faculty.");
+        return;
+    }
+
     try {
         const data = await apiRequest(
             "api/auth.php?action=login",
@@ -335,23 +539,70 @@ on("loginForm", "submit", async event => {
             {
                 email,
                 password,
-                role: expectedRole
+                role: expectedRole,
+                user_type: userType
             }
         );
 
         const user = data.user;
 
+        if (!user) {
+            throw new Error("User information was not returned.");
+        }
+
         currentUser = {
             ...user,
             id: user.school_id || user.user_id,
             name: user.full_name || user.name,
-            year: user.year_level || "—"
+            year: user.year_level || "—",
+            section: user.section || "—"
         };
+
+        // Refresh CSRF token after session regeneration.
+        csrfToken = null;
 
         await openApp();
 
     } catch (error) {
         console.error("Login error:", error);
+        alert(error.message);
+    }
+});
+
+
+// =====================================
+// FORGOT PASSWORD
+// =====================================
+
+on("forgotPasswordLink", "click", async event => {
+    event.preventDefault();
+
+    const email = $("loginEmail").value.trim().toLowerCase();
+
+    if (!email) {
+        alert("Please enter your registered email address first.");
+        $("loginEmail").focus();
+        return;
+    }
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        alert("Please enter a valid email address.");
+        return;
+    }
+
+    try {
+        const result = await apiRequest(
+            "api/auth.php?action=forgot_password",
+            "POST",
+            { email }
+        );
+
+        alert(
+            result.message || "Password reset request processed."
+        );
+
+    } catch (error) {
+        console.error("Forgot Password error:", error);
         alert(error.message);
     }
 });
@@ -364,28 +615,30 @@ on("loginForm", "submit", async event => {
 async function openApp() {
     showPage("appPage");
 
-    const isAdmin = currentUser.role === "admin";
-    const isFaculty = currentUser.role === "faculty";
+    const admin = isAdmin();
+    const faculty = isFaculty();
 
     const name = currentUser.name ||
-        (isFaculty ? "Faculty" : "Student");
+        (faculty ? "Faculty" : "Student");
 
     if ($("pageTitle")) {
-        $("pageTitle").textContent = isAdmin
+        $("pageTitle").textContent = admin
             ? "Admin Dashboard"
             : "Hello, " + name + "!";
     }
 
     if ($("topbarSubtitle")) {
-        $("topbarSubtitle").textContent = isAdmin
+        $("topbarSubtitle").textContent = admin
             ? "System Administrator"
-            : isFaculty
-                ? "Faculty Dashboard"
-                : "Student Dashboard";
+            : isStaff()
+                ? "Event Staff Dashboard"
+                : faculty
+                    ? "Faculty Dashboard"
+                    : "Student Dashboard";
     }
 
     if ($("userDisplay")) {
-        $("userDisplay").textContent = isAdmin
+        $("userDisplay").textContent = admin
             ? "System Administrator"
             : name;
     }
@@ -396,37 +649,46 @@ async function openApp() {
     const userChip = document.querySelector(".user-chip");
 
     if (userInfo) {
-        userInfo.classList.toggle("hidden", !isAdmin);
+        userInfo.classList.toggle("hidden", !admin);
     }
 
     if (userChip) {
-        userChip.classList.toggle("avatar-only", !isAdmin);
+        userChip.classList.toggle("avatar-only", !admin);
     }
 
     if ($("studentBanner")) {
-        $("studentBanner").classList.toggle("hidden", isAdmin);
+        $("studentBanner").classList.toggle("hidden", admin);
     }
 
-    if ($("dashboardBannerTitle") && !isAdmin) {
+    if ($("dashboardBannerTitle") && !admin) {
         $("dashboardBannerTitle").textContent =
             "Learn Today, Lead Tomorrow.";
     }
 
     document.querySelectorAll(".admin-only").forEach(element => {
-        element.classList.toggle("hidden", !isAdmin);
+        element.classList.toggle("hidden", !admin);
+    });
+
+    document.querySelectorAll(".manager-only").forEach(element => {
+        element.classList.toggle("hidden", !isManager());
     });
 
     try {
-    await loadEvents();
-    await loadAttendanceRecords();
-    } catch (error) {
-    console.error("Application loading error:", error);
-    alert("Unable to load application data: " + error.message);
-    }
+        await loadEvents();
+        await loadAttendanceRecords();
 
-renderAll();
-renderNotifications();
-showView("dashboard");
+        if (admin) {
+            await loadUsers();
+        }
+
+    } catch (error) {
+        console.error("Application loading error:", error);
+
+        alert(
+            "Unable to load application data: " +
+            error.message
+        );
+    }
 
     renderAll();
     renderNotifications();
@@ -439,46 +701,65 @@ showView("dashboard");
 // =====================================
 
 on("logoutBtn", "click", async () => {
-    await stopCameraScanner();
+    try {
+        await stopCameraScanner();
 
-    if (projectorWindow && !projectorWindow.closed) {
-        projectorWindow.close();
+        endQRDisplay();
+
+        await apiRequest(
+            "api/auth.php?action=logout",
+            "POST",
+            {}
+        );
+
+    } catch (error) {
+        console.error("Logout error:", error);
+
+    } finally {
+        currentUser = null;
+        events = [];
+        records = [];
+        filteredRecords = [];
+        csrfToken = null;
+
+        if ($("loginForm")) {
+            $("loginForm").reset();
+        }
+
+        setAccountSelection("user");
+        showPage("loginPage");
     }
-
-    currentUser = null;
-    records = [];
-
-    if ($("loginForm")) {
-        $("loginForm").reset();
-    }
-
-    showPage("loginPage");
 });
+
 
 // =====================================
 // MOBILE MENU
 // =====================================
 
-const menuToggle = $("menuToggle");
 const appPage = $("appPage");
-const sidebar = document.querySelector(".sidebar");
 
 function closeMobileMenu() {
+    const menuToggle = $("menuToggle");
+
     if (!appPage || !menuToggle) return;
 
     appPage.classList.remove("menu-open");
 
     menuToggle.setAttribute("aria-expanded", "false");
     menuToggle.setAttribute("aria-label", "Open navigation menu");
+
     menuToggle.textContent = "☰";
 }
 
 function toggleMobileMenu() {
+    const menuToggle = $("menuToggle");
+
     if (!appPage || !menuToggle) return;
 
     const isOpen = appPage.classList.toggle("menu-open");
 
     menuToggle.setAttribute("aria-expanded", String(isOpen));
+
     menuToggle.setAttribute(
         "aria-label",
         isOpen ? "Close navigation menu" : "Open navigation menu"
@@ -489,7 +770,6 @@ function toggleMobileMenu() {
 
 on("menuToggle", "click", toggleMobileMenu);
 
-// Close when clicking outside the sidebar
 on("appPage", "click", event => {
     if (
         appPage.classList.contains("menu-open") &&
@@ -500,12 +780,13 @@ on("appPage", "click", event => {
     }
 });
 
-// Close using Escape key
 document.addEventListener("keydown", event => {
     if (event.key === "Escape") {
         closeMobileMenu();
     }
 });
+
+
 // =====================================
 // NAVIGATION
 // =====================================
@@ -524,12 +805,17 @@ document.querySelectorAll("[data-go]").forEach(button => {
     });
 });
 
+
+// =====================================
+// SHOW VIEW
+// =====================================
+
 function showView(view) {
     if (!currentUser) return;
 
     if (
         ["events", "reports", "users"].includes(view) &&
-        currentUser.role !== "admin"
+        !isAdmin()
     ) {
         view = "dashboard";
     }
@@ -543,20 +829,21 @@ function showView(view) {
     }
 
     if (view === "qr") {
-        const isAdmin = currentUser.role === "admin";
+        const admin = isManager();
 
         if ($("adminQRSection")) {
-            $("adminQRSection").classList.toggle("hidden", !isAdmin);
+            $("adminQRSection").classList.toggle("hidden", !admin);
         }
 
         if ($("studentQRSection")) {
-            $("studentQRSection").classList.toggle("hidden", isAdmin);
+            $("studentQRSection").classList.toggle("hidden", admin);
         }
 
-        if (isAdmin) {
+        if (admin) {
             renderQREventOptions();
         }
     }
+
     closeMobileMenu();
 
     document.querySelectorAll(".nav-link").forEach(button => {
@@ -567,9 +854,10 @@ function showView(view) {
     });
 
     const names = {
-        dashboard: currentUser.role === "admin"
+        dashboard: isAdmin()
             ? "Admin Dashboard"
             : "Hello, " + currentUser.name + "!",
+
         calendar: "Event Calendar",
         events: "Event Management",
         qr: "QR Attendance",
@@ -587,32 +875,38 @@ function showView(view) {
     if (view === "records") renderRecords();
     if (view === "users") renderUsers();
     if (view === "profile") renderProfile();
+    if (view === "reports") loadAnalytics();
 }
 
 
 // =====================================
-// LOAD EVENTS FROM DATABASE
+// LOAD EVENTS
 // =====================================
 
 async function loadEvents() {
-    const data = await apiRequest("api/events.php?action=list");
+    const data = await apiRequest(
+        "api/events.php?action=list"
+    );
 
     events = (data.events || []).map(event => ({
-    event_id: Number(event.event_id),
-    title: event.title,
-    date: event.event_date,
-    venue: event.venue,
-    target: event.target_group,
+        event_id: Number(event.event_id),
+        title: event.title,
+        date: event.event_date,
+        venue: event.venue,
+        target: event.target_group,
 
-    attendance_closed: Number(event.attendance_closed),
-    attendance_closed_at: event.attendance_closed_at,
+        attendance_closed: Number(event.attendance_closed || 0),
 
-    latitude: null,
-    longitude: null,
-    radius: null
-}));
-    renderAll();
-    renderNotifications();
+        attendance_closed_at: event.attendance_closed_at || null,
+
+        latitude: event.latitude ?? null,
+        longitude: event.longitude ?? null,
+        radius: event.radius_meters ?? null,
+        start_time: event.start_time || "",
+        grace_minutes: Number(event.grace_minutes ?? 15),
+        can_manage: Boolean(event.can_manage)
+    }));
+
     renderQREventOptions();
 
     return events;
@@ -624,13 +918,12 @@ async function loadEvents() {
 // =====================================
 
 on("getEventLocationBtn", "click", () => {
-    const message = $("eventLocationMessage");
-
     if (!navigator.geolocation) {
         showMessage(
             "eventLocationMessage",
             "GPS location is not supported by this browser."
         );
+
         return;
     }
 
@@ -641,22 +934,29 @@ on("getEventLocationBtn", "click", () => {
 
     navigator.geolocation.getCurrentPosition(
         position => {
-            $("eventLatitude").value = position.coords.latitude;
-            $("eventLongitude").value = position.coords.longitude;
+            if ($("eventLatitude")) {
+                $("eventLatitude").value = position.coords.latitude;
+            }
+
+            if ($("eventLongitude")) {
+                $("eventLongitude").value = position.coords.longitude;
+            }
 
             showMessage(
                 "eventLocationMessage",
                 "Event location captured successfully!"
             );
         },
+
         error => {
-            console.error(error);
+            console.error("GPS error:", error);
 
             showMessage(
                 "eventLocationMessage",
                 "Unable to get location. Please allow location permission."
             );
         },
+
         {
             enableHighAccuracy: true,
             timeout: 15000,
@@ -683,6 +983,10 @@ on("eventForm", "submit", async event => {
         return;
     }
 
+    const latitude = $("eventLatitude")?.value || "";
+    const longitude = $("eventLongitude")?.value || "";
+    const radius = $("eventRadius")?.value || "100";
+
     try {
         const data = await apiRequest(
             "api/events.php?action=create",
@@ -691,7 +995,12 @@ on("eventForm", "submit", async event => {
                 title,
                 event_date: date,
                 venue,
-                target_group: target
+                target_group: target,
+                latitude,
+                longitude,
+                radius_meters: radius,
+                start_time: $("eventStart").value,
+                grace_minutes: $("eventGrace").value
             }
         );
 
@@ -703,6 +1012,9 @@ on("eventForm", "submit", async event => {
         );
 
         await loadEvents();
+
+        renderAll();
+        renderNotifications();
 
         alert(data.message || "Event saved successfully!");
 
@@ -720,6 +1032,7 @@ on("eventForm", "submit", async event => {
 function getEventStatus(date) {
     if (date < today()) return "Completed";
     if (date === today()) return "Ongoing";
+
     return "Upcoming";
 }
 
@@ -730,6 +1043,7 @@ function getEventStatus(date) {
 
 function renderManagedEvents() {
     const container = $("managedEvents");
+
     if (!container) return;
 
     container.innerHTML = events.map(event => {
@@ -737,6 +1051,7 @@ function renderManagedEvents() {
 
         return `
             <div class="managed-event">
+
                 <div class="event-actions">
 
                     <span class="event-status">
@@ -748,13 +1063,17 @@ function renderManagedEvents() {
                         data-edit="${event.event_id}"
                         type="button"
                         ${closed ? "disabled" : ""}
-                    >Edit</button>
+                    >
+                        Edit
+                    </button>
 
                     <button
                         class="delete-btn"
                         data-delete="${event.event_id}"
                         type="button"
-                    >Delete</button>
+                    >
+                        Delete
+                    </button>
 
                     <button
                         class="attendance-close-btn"
@@ -769,16 +1088,24 @@ function renderManagedEvents() {
 
                 <div class="event-details">
                     <strong>${safe(event.title)}</strong>
+
                     <small>
                         ${pretty(event.date)} ·
                         ${safe(event.venue)} ·
                         ${safe(event.target)}
                     </small>
                 </div>
+
             </div>
         `;
     }).join("") || '<p class="muted">No events yet.</p>';
 }
+
+
+// =====================================
+// CLOSE EVENT ATTENDANCE
+// =====================================
+
 async function closeEventAttendance(eventId) {
     const confirmed = confirm(
         "Are you sure you want to close attendance for this event? Users who did not scan will be marked Absent."
@@ -787,54 +1114,44 @@ async function closeEventAttendance(eventId) {
     if (!confirmed) return;
 
     try {
-        const response = await fetch(
+        const result = await apiRequest(
             "api/attendance.php?action=close",
+            "POST",
             {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/json"
-                },
-                credentials: "same-origin",
-                body: JSON.stringify({
-                    event_id: eventId
-                })
+                event_id: eventId
             }
         );
 
-        const result = await response.json();
-
-        if (!response.ok || !result.success) {
-            alert(result.message || "Unable to close attendance.");
-            return;
-        }
-
         alert(
-            result.message +
+            (result.message || "Attendance closed.") +
             "\nNew Absent records: " +
-            result.absent_count
+            (result.absent_count ?? 0)
         );
 
         await loadEvents();
         await loadAttendanceRecords();
 
+        renderAll();
+
     } catch (error) {
         console.error("Close attendance error:", error);
-        alert("Something went wrong while closing attendance.");
+        alert(error.message);
     }
 }
+
 
 // =====================================
 // EDIT AND DELETE EVENTS
 // =====================================
 
 on("managedEvents", "click", async event => {
+
     const closeButton = event.target.closest(".attendance-close-btn");
 
-if (closeButton) {
-    const eventId = Number(closeButton.dataset.close);
-    await closeEventAttendance(eventId);
-    return;
-}
+    if (closeButton) {
+        await closeEventAttendance(Number(closeButton.dataset.close));
+        return;
+    }
 
     const editButton = event.target.closest(".edit-btn");
 
@@ -850,33 +1167,23 @@ if (closeButton) {
             return;
         }
 
-        const newTitle = prompt(
-            "Edit event title:",
-            selectedEvent.title
-        );
-
+        const newTitle = prompt("Edit event title:", selectedEvent.title);
         if (newTitle === null) return;
 
-        const newDate = prompt(
-            "Edit event date (YYYY-MM-DD):",
-            selectedEvent.date
-        );
-
+        const newDate = prompt("Edit event date (YYYY-MM-DD):", selectedEvent.date);
         if (newDate === null) return;
 
-        const newVenue = prompt(
-            "Edit venue:",
-            selectedEvent.venue
-        );
-
+        const newVenue = prompt("Edit venue:", selectedEvent.venue);
         if (newVenue === null) return;
 
-        const newTarget = prompt(
-            "Edit target group:",
-            selectedEvent.target
-        );
-
+        const newTarget = prompt("Edit target group:", selectedEvent.target);
         if (newTarget === null) return;
+
+        const newStart = prompt(
+            "Edit start time (24-hour HH:MM):",
+            selectedEvent.start_time.slice(0, 5)
+        );
+        if (newStart === null) return;
 
         if (
             !newTitle.trim() ||
@@ -897,11 +1204,17 @@ if (closeButton) {
                     title: newTitle.trim(),
                     event_date: newDate.trim(),
                     venue: newVenue.trim(),
-                    target_group: newTarget.trim()
+                    target_group: newTarget.trim(),
+                    latitude: selectedEvent.latitude,
+                    longitude: selectedEvent.longitude,
+                    radius_meters: selectedEvent.radius,
+                    start_time: newStart.trim(),
+                    grace_minutes: selectedEvent.grace_minutes
                 }
             );
 
             await loadEvents();
+            renderAll();
 
             alert(data.message || "Event updated successfully!");
 
@@ -943,6 +1256,9 @@ if (closeButton) {
             );
 
             await loadEvents();
+            await loadAttendanceRecords();
+
+            renderAll();
 
             alert(data.message || "Event deleted successfully!");
 
@@ -969,14 +1285,19 @@ function renderQREventOptions() {
         <option value="">Choose an event</option>
     `;
 
-    if (events.length === 0) {
+    const choices = isStaff()
+        ? events.filter(event => event.can_manage)
+        : events;
+
+    if (choices.length === 0) {
         select.innerHTML += `
             <option value="" disabled>No events available</option>
         `;
+
         return;
     }
 
-    events.forEach(event => {
+    choices.forEach(event => {
         const option = document.createElement("option");
 
         option.value = event.event_id;
@@ -997,8 +1318,94 @@ function renderQREventOptions() {
 // GENERATE EVENT QR CODE
 // =====================================
 
-on("generateQRBtn", "click", () => {
-    const selectedId = $("qrEventSelect").value;
+let qrTimer = null;
+
+function stopQRRotation() {
+    clearTimeout(qrTimer);
+    qrTimer = null;
+}
+
+function getQRImage() {
+    const output = $("qrCodeOutput");
+    const canvas = output?.querySelector("canvas");
+
+    return canvas
+        ? canvas.toDataURL("image/png")
+        : output?.querySelector("img")?.src || "";
+}
+
+async function refreshQR(event) {
+    stopQRRotation();
+
+    const session = {};
+    refreshQR.session = session;
+    let wait = 5;
+
+    try {
+        const data = await apiRequest(
+            "api/attendance.php?action=qr&event_id=" + event.event_id
+        );
+
+        // Ignore replies that arrive after the display was closed or changed.
+        if (refreshQR.session !== session) return;
+
+        const output = $("qrCodeOutput");
+        output.innerHTML = "";
+
+        new QRCode(output, {
+            text: JSON.stringify({
+                system: "CTU Event Attendance",
+                event_id: event.event_id,
+                token: data.token
+            }),
+            width: 260,
+            height: 260,
+            colorDark: "#000000",
+            colorLight: "#ffffff",
+            correctLevel: QRCode.CorrectLevel.M
+        });
+
+        const projected = projectorWindow && !projectorWindow.closed
+            ? projectorWindow.document.getElementById("projectorQR")
+            : null;
+
+        if (projected) projected.src = getQRImage();
+
+        showMessage("qrExpiration", "This code changes every 30 seconds.");
+        wait = data.expires_in;
+
+    } catch (error) {
+        if (refreshQR.session !== session) return;
+
+        console.error("QR refresh error:", error);
+        showMessage("qrExpiration", "Could not refresh the code: " + error.message);
+    }
+
+    qrTimer = setTimeout(() => refreshQR(event), wait * 1000);
+}
+
+function endQRDisplay() {
+    stopQRRotation();
+    refreshQR.session = null;
+
+    if (projectorWindow && !projectorWindow.closed) {
+        projectorWindow.close();
+    }
+
+    projectorWindow = null;
+
+    if ($("qrCodeOutput")) $("qrCodeOutput").innerHTML = "";
+    $("adminQRDisplay")?.classList.add("hidden");
+    showMessage("qrExpiration", "");
+}
+
+on("qrEventSelect", "change", () => {
+    endQRDisplay();
+    showMessage("adminQRMessage", "");
+});
+
+on("generateQRBtn", "click", async () => {
+    const selectedId = $("qrEventSelect")?.value;
 
     if (!selectedId) {
         alert("Please select an event first.");
@@ -1014,44 +1421,21 @@ on("generateQRBtn", "click", () => {
         return;
     }
 
+    if (Number(event.attendance_closed) === 1) {
+        alert("Attendance for this event is already closed.");
+        return;
+    }
+
     if (typeof QRCode === "undefined") {
         alert("QR Code library not loaded. Check your internet connection.");
         return;
     }
 
-    const output = $("qrCodeOutput");
-
-    if (!output) return;
-
-    output.innerHTML = "";
-
-    // QR contains the database event ID.
-    const qrContent = JSON.stringify({
-        system: "CTU Event Attendance",
-        event_id: event.event_id,
-        event_title: event.title,
-        event_date: event.date
-    });
-
-    new QRCode(output, {
-        text: qrContent,
-        width: 220,
-        height: 220,
-        colorDark: "#000000",
-        colorLight: "#ffffff",
-        correctLevel: QRCode.CorrectLevel.H
-    });
-
     showMessage("qrEventTitle", event.title);
+    $("adminQRDisplay")?.classList.remove("hidden");
+    showMessage("adminQRMessage", "");
 
-    if ($("adminQRDisplay")) {
-        $("adminQRDisplay").classList.remove("hidden");
-    }
-
-    showMessage(
-        "adminQRMessage",
-        "QR Code generated successfully!"
-    );
+    await refreshQR(event);
 });
 
 
@@ -1061,7 +1445,7 @@ on("generateQRBtn", "click", () => {
 
 on("projectorBtn", "click", () => {
     const output = $("qrCodeOutput");
-    const selectedId = $("qrEventSelect").value;
+    const selectedId = $("qrEventSelect")?.value;
 
     if (!output || !output.innerHTML.trim()) {
         alert("Please generate a QR code first.");
@@ -1172,6 +1556,7 @@ on("projectorBtn", "click", () => {
                 </div>
 
                 <img
+                    id="projectorQR"
                     class="qr-image"
                     src="${qrImage}"
                     alt="Event QR Code">
@@ -1205,28 +1590,14 @@ on("closeQRBtn", "click", () => {
         return;
     }
 
-    if (projectorWindow && !projectorWindow.closed) {
-        projectorWindow.close();
-    }
-
-    if ($("qrCodeOutput")) {
-        $("qrCodeOutput").innerHTML = "";
-    }
-
-    if ($("adminQRDisplay")) {
-        $("adminQRDisplay").classList.add("hidden");
-    }
-
-    showMessage("qrExpiration", "");
+    endQRDisplay();
 
     showMessage(
         "adminQRMessage",
         "QR attendance display has been closed."
     );
 
-    projectorWindow = null;
 });
-
 
 // =====================================
 // NOTIFICATIONS
@@ -1240,14 +1611,14 @@ function renderNotifications() {
 
     const notifications = [];
 
-    const now = new Date();
-    now.setHours(0, 0, 0, 0);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
 
     events.forEach(event => {
         const eventDate = new Date(event.date + "T00:00:00");
 
         const daysLeft = Math.ceil(
-            (eventDate - now) / (1000 * 60 * 60 * 24)
+            (eventDate - today) / (1000 * 60 * 60 * 24)
         );
 
         if (daysLeft >= 0 && daysLeft <= 7) {
@@ -1276,6 +1647,96 @@ function renderNotifications() {
         </div>
     `).join("");
 }
+on("notificationBtn", "click", () => {
+    const panel = $("notificationPanel");
+    const button = $("notificationBtn");
+
+    if (!panel) {
+        console.error("Notification panel not found.");
+        return;
+    }
+
+    renderNotifications();
+
+    panel.classList.toggle("hidden");
+
+    const isOpen = !panel.classList.contains("hidden");
+
+    button?.setAttribute("aria-expanded", String(isOpen));
+});
+
+on("closeNotifications", "click", () => {
+    const panel = $("notificationPanel");
+
+    if (panel) {
+        panel.classList.add("hidden");
+    }
+
+    $("notificationBtn")?.setAttribute("aria-expanded", "false");
+});
+
+// OPEN / CLOSE NOTIFICATION PANEL
+
+function toggleNotificationPanel(forceClose = false) {
+    const panel = $("notificationPanel");
+    const button = $("notificationBtn");
+
+    if (!panel || !button) return;
+
+    const shouldOpen = forceClose
+        ? false
+        : panel.classList.contains("hidden");
+
+    panel.classList.toggle("hidden", !shouldOpen);
+
+    button.setAttribute(
+        "aria-expanded",
+        String(shouldOpen)
+    );
+
+    if (shouldOpen) {
+        renderNotifications();
+    }
+}
+
+
+// Notification bell click
+
+on("notificationBtn", "click", event => {
+    event.stopPropagation();
+    toggleNotificationPanel();
+});
+
+
+// Close button click
+
+on("closeNotifications", "click", event => {
+    event.stopPropagation();
+    toggleNotificationPanel(true);
+});
+
+
+// Close when clicking outside
+
+document.addEventListener("click", event => {
+    const wrapper = document.querySelector(".notification-wrapper");
+
+    if (!wrapper) return;
+
+    if (!wrapper.contains(event.target)) {
+        toggleNotificationPanel(true);
+    }
+});
+
+
+// Close with Escape key
+
+document.addEventListener("keydown", event => {
+    if (event.key === "Escape") {
+        toggleNotificationPanel(true);
+    }
+});
+
 
 on("notificationBtn", "click", () => {
     renderNotifications();
@@ -1293,7 +1754,7 @@ on("closeNotifications", "click", () => {
 
 
 // =====================================
-// DASHBOARD
+// DASHBOARD RENDERING
 // =====================================
 
 function renderAll() {
@@ -1303,45 +1764,89 @@ function renderAll() {
     renderManagedEvents();
     renderRecords();
     renderReport();
+    renderAttendanceTimes();
+    renderTodayCard();
+    renderMyAttendance();
 }
 
+
+// =====================================
+// DASHBOARD STATISTICS
+// =====================================
+
 function renderStats() {
+    // Count only the events meant for this account.
     const upcoming = events.filter(event =>
-        event.date >= today()
+        event.date >= today() && isEventForMe(event)
     ).length;
 
-    const present = records.filter(record =>
+    // Admin sees all records; users see their own records.
+    const visibleRecords = isManager()
+        ? records
+        : records.filter(record =>
+            record.account.email === currentUser?.email
+        );
+
+    const present = visibleRecords.filter(record =>
         record.status === "Present"
     ).length;
 
-    const absent = records.filter(record =>
+    const absent = visibleRecords.filter(record =>
         record.status === "Absent"
     ).length;
 
-    if ($("upcomingCount")) $("upcomingCount").textContent = upcoming;
-    if ($("totalCount")) $("totalCount").textContent = records.length;
-    if ($("presentCount")) $("presentCount").textContent = present;
-    if ($("absentCount")) $("absentCount").textContent = absent;
+    if ($("upcomingCount")) {
+        $("upcomingCount").textContent = upcoming;
+    }
 
-    if ($("legendPresent")) $("legendPresent").textContent = present;
-    if ($("legendAbsent")) $("legendAbsent").textContent = absent;
-    if ($("legendUpcoming")) $("legendUpcoming").textContent = upcoming;
+    if ($("totalCount")) {
+        $("totalCount").textContent = visibleRecords.length;
+    }
 
-    const percentage = records.length
-        ? Math.round(present / records.length * 100)
+    if ($("presentCount")) {
+        $("presentCount").textContent = present;
+    }
+
+    if ($("absentCount")) {
+        $("absentCount").textContent = absent;
+    }
+
+    if ($("legendPresent")) {
+        $("legendPresent").textContent = present;
+    }
+
+    if ($("legendAbsent")) {
+        $("legendAbsent").textContent = absent;
+    }
+
+    if ($("legendUpcoming")) {
+        $("legendUpcoming").textContent = upcoming;
+    }
+
+    const percentage = visibleRecords.length
+        ? Math.round((present / visibleRecords.length) * 100)
         : 0;
 
     if ($("donutPercent")) {
         $("donutPercent").textContent = percentage + "%";
 
-        const parent = $("donutPercent").parentElement?.parentElement;
+        const parent =
+            $("donutPercent").parentElement?.parentElement;
 
         if (parent) {
             parent.style.background =
-                `conic-gradient(#4285ed 0 ${percentage}%,#a887ed ${percentage}% 100%)`;
+                `conic-gradient(
+                    #4285ed 0 ${percentage}%,
+                    #a887ed ${percentage}% 100%
+                )`;
         }
     }
 }
+
+
+// =====================================
+// MINI CALENDAR
+// =====================================
 
 function renderMiniCalendar() {
     const container = $("miniCalendar");
@@ -1356,9 +1861,12 @@ function renderMiniCalendar() {
     const firstDay = new Date(year, month, 1).getDay();
     const days = new Date(year, month + 1, 0).getDate();
 
-    let output = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
-        .map(day => `<span class="day-name">${day}</span>`)
-        .join("");
+    let output = [
+        "Sun", "Mon", "Tue", "Wed",
+        "Thu", "Fri", "Sat"
+    ].map(day => `
+        <span class="day-name">${day}</span>
+    `).join("");
 
     for (let index = 0; index < firstDay; index++) {
         output += "<span></span>";
@@ -1368,12 +1876,27 @@ function renderMiniCalendar() {
         const dateString =
             `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 
-        const hasEvent = events.some(event =>
-            event.date === dateString
+                const hasEvent = events.some(event =>
+            event.date === dateString && isEventForMe(event)
         );
 
+        let css = hasEvent ? "has-event" : "";
+
+        // Students and faculty: green = attended, red = absent.
+        if (!isManager()) {
+            const mark = records.find(record =>
+                record.event.date === dateString
+            );
+
+            if (mark) {
+                css = mark.status === "Present"
+                    ? "att-present"
+                    : "att-absent";
+            }
+        }
+
         output += `
-            <span class="${hasEvent ? "has-event" : ""}">
+            <span class="${css}">
                 ${day}
             </span>
         `;
@@ -1382,25 +1905,49 @@ function renderMiniCalendar() {
     container.innerHTML = output;
 }
 
+
+// =====================================
+// RECENT EVENTS
+// =====================================
+
 function renderRecent() {
     const container = $("recentEvents");
 
     if (!container) return;
 
-    const recent = [...events]
+    // Upcoming events for this account, soonest first.
+    const upcoming = events
+        .filter(event =>
+            event.date >= today() && isEventForMe(event)
+        )
         .sort((a, b) => a.date.localeCompare(b.date))
         .slice(0, 4);
 
-    container.innerHTML = recent.length
-        ? recent.map(event => `
-            <div class="event-item">
-                <strong>${safe(event.title)}</strong>
-                <small>
-                    ${pretty(event.date)} · ${safe(event.venue)}
-                </small>
-            </div>
-        `).join("")
-        : '<p class="muted">No events yet.</p>';
+    container.innerHTML = upcoming.length
+        ? upcoming.map(event => {
+            const start = event.start_time
+                ? " · " + formatTime(event.start_time)
+                : "";
+
+            const late = event.start_time
+                ? `<small>Late after ${safe(lateAfterLabel(event))}</small>`
+                : "";
+
+            return `
+                <div class="event-item">
+                    <span class="countdown">
+                        ${safe(countdownLabel(event.date))}
+                    </span>
+                    <strong>${safe(event.title)}</strong>
+                    <small>
+                        ${pretty(event.date)}${start} ·
+                        ${safe(event.venue)}
+                    </small>
+                    ${late}
+                </div>
+            `;
+        }).join("")
+        : '<p class="muted">No upcoming events.</p>';
 }
 
 
@@ -1427,9 +1974,12 @@ function renderCalendar() {
             });
     }
 
-    let output = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
-        .map(day => `<div class="cal-head">${day}</div>`)
-        .join("");
+    let output = [
+        "Sun", "Mon", "Tue", "Wed",
+        "Thu", "Fri", "Sat"
+    ].map(day => `
+        <div class="cal-head">${day}</div>
+    `).join("");
 
     for (let index = 0; index < firstDay; index++) {
         output += "<div></div>";
@@ -1446,9 +1996,13 @@ function renderCalendar() {
         output += `
             <div>
                 <b>${day}</b>
+
                 ${dayEvents.map(event => `
-                    <span class="cal-event">${safe(event.title)}</span>
+                    <span class="cal-event">
+                        ${safe(event.title)}
+                    </span>
                 `).join("")}
+
             </div>
         `;
     }
@@ -1468,55 +2022,236 @@ on("nextMonth", "click", () => {
 
 
 // =====================================
-// ATTENDANCE RECORDS
-// =====================================
-
-// =====================================
-// LOAD ATTENDANCE FROM DATABASE
+// LOAD ATTENDANCE RECORDS
 // =====================================
 
 async function loadAttendanceRecords() {
-    try {
-        const data = await apiRequest(
-            "api/attendance.php?action=list"
-        );
+    const data = await apiRequest(
+        "api/attendance.php?action=list"
+    );
 
-        records = (data.records || []).map(record => ({
-            attendance_id: Number(record.attendance_id),
+    records = (data.records || []).map(record => ({
+        attendance_id: Number(record.attendance_id),
+
+        event_id: Number(record.event_id),
+
+        account: {
+            id: record.school_id || record.user_id,
+
+            user_id: Number(record.user_id),
+
+            name: record.full_name,
+
+            email: record.email,
+
+            role: record.role || "user",
+
+            user_type: record.user_type || "",
+
+            department: record.department,
+
+            program: record.program,
+
+            year: record.year_level || "—",
+
+            section: record.section || "—"
+        },
+
+        event: {
             event_id: Number(record.event_id),
 
-            account: {
-                id: record.school_id || record.user_id,
-                user_id: Number(record.user_id),
-                name: record.full_name,
-                email: record.email,
-                role: "user",
-                department: record.department,
-                program: record.program,
-                year: record.year_level || "—",
-                section: record.section || "—"
-            },
+            title: record.event_title,
 
-            event: {
-                event_id: Number(record.event_id),
-                title: record.event_title,
-                date: record.event_date
-            },
+            date: record.event_date
+        },
 
-            status: record.status,
-            attended_at: record.attended_at
-        }));
+        status: record.status,
 
-        renderAll();
+        attended_at: record.attended_at,
 
-        console.log("Attendance records loaded:", records);
+        time_in: record.time_in || null,
 
-    } catch (error) {
-        console.error("Attendance loading error:", error);
-        alert("Unable to load attendance records: " + error.message);
-    }
+        time_out: record.time_out || null,
+
+        is_late: Number(record.is_late || 0) === 1
+    }));
+
+    renderAll();
+
+    console.log("Attendance records loaded:", records);
+
+    return records;
 }
 
+
+// =====================================
+// DISPLAY TIME IN / TIME OUT
+// =====================================
+
+function renderAttendanceTimes() {
+    if (!$("displayTimeIn") && !$("displayTimeOut")) {
+        return;
+    }
+
+    if (!currentUser || isAdmin()) {
+        showMessage("displayTimeIn", "—");
+        showMessage("displayTimeOut", "—");
+        return;
+    }
+
+    const userRecords = records.filter(record =>
+        record.account.email === currentUser.email
+    );
+
+    const latestRecord = [...userRecords].sort((a, b) => {
+        const dateA = a.event.date || "";
+        const dateB = b.event.date || "";
+
+        return dateB.localeCompare(dateA);
+    })[0];
+
+    if (!latestRecord) {
+        showMessage("displayTimeIn", "—");
+        showMessage("displayTimeOut", "—");
+        return;
+    }
+
+    showMessage(
+        "displayTimeIn",
+        formatTime(latestRecord.time_in)
+    );
+
+    showMessage(
+        "displayTimeOut",
+        formatTime(latestRecord.time_out)
+    );
+}
+
+// =====================================
+// TODAY'S EVENT CARD
+// =====================================
+
+function renderTodayCard() {
+    const card = $("todayCard");
+
+    if (!card) return;
+
+    const event = currentUser && !isManager()
+        ? events.find(item =>
+            item.date === today() && isEventForMe(item)
+        )
+        : null;
+
+    if (!event) {
+        card.classList.add("hidden");
+        return;
+    }
+
+    const record = records.find(item =>
+        Number(item.event_id) === Number(event.event_id)
+    );
+
+    const closed = Number(event.attendance_closed) === 1;
+
+    let status = "You have not timed in yet.";
+    let canScan = !closed;
+
+    if (closed) {
+        status = record
+            ? "Attendance closed: " + statusLabel(record)
+            : "Attendance is closed.";
+    } else if (record && record.time_in && record.time_out) {
+        status = "Completed. In " + formatTime(record.time_in) +
+            ", out " + formatTime(record.time_out) + ".";
+        canScan = false;
+    } else if (record && record.time_in) {
+        status = "Timed in at " + formatTime(record.time_in) +
+            (record.is_late ? " (Late)" : "") +
+            ". Scan again to time out.";
+    }
+
+    const start = event.start_time
+        ? formatTime(event.start_time) + " · "
+        : "";
+
+    $("todayTitle").textContent = event.title;
+    $("todayInfo").textContent = start + event.venue;
+    $("todayStatus").textContent = status;
+
+    $("todayScanBtn").classList.toggle("hidden", !canScan);
+
+    card.classList.remove("hidden");
+}
+
+on("todayScanBtn", "click", () => {
+    showView("qr");
+
+    // Open the camera right away.
+    $("startScannerBtn")?.click();
+});
+
+
+// =====================================
+// MY ATTENDANCE SUMMARY AND HISTORY
+// =====================================
+
+function renderMyAttendance() {
+    const panel = $("myAttendancePanel");
+
+    if (!panel) return;
+
+    const show = Boolean(currentUser) && !isManager();
+
+    panel.classList.toggle("hidden", !show);
+
+    if (!show) return;
+
+    const mine = [...records].sort((a, b) =>
+        String(b.event.date).localeCompare(String(a.event.date)) ||
+        b.attendance_id - a.attendance_id
+    );
+
+    const present = mine.filter(record =>
+        record.status === "Present"
+    ).length;
+
+    const late = mine.filter(record =>
+        record.status === "Present" && record.is_late
+    ).length;
+
+    const absent = mine.filter(record =>
+        record.status === "Absent"
+    ).length;
+
+    const rate = present + absent
+        ? Math.round(present / (present + absent) * 100)
+        : 0;
+
+    $("mySummary").innerHTML = `
+        <div class="chip"><strong>${present}</strong><span>Present</span></div>
+        <div class="chip"><strong>${late}</strong><span>Late</span></div>
+        <div class="chip"><strong>${absent}</strong><span>Absent</span></div>
+        <div class="chip chip-rate"><strong>${rate}%</strong><span>Attendance rate</span></div>
+    `;
+
+    $("myHistoryBody").innerHTML = mine.slice(0, 5).map(record => `
+        <tr>
+            <td>${safe(record.event.title)}</td>
+            <td>${pretty(record.event.date)}</td>
+            <td>${formatTime(record.time_in)}</td>
+            <td>${formatTime(record.time_out)}</td>
+            <td>${safe(statusLabel(record))}</td>
+        </tr>
+    `).join("") || `
+        <tr>
+            <td colspan="5">No attendance records yet.</td>
+        </tr>
+    `;
+}
+
+// =====================================
+// DISPLAY ATTENDANCE RECORDS
+// =====================================
 
 function renderRecords() {
     const body = $("recordsBody");
@@ -1524,20 +2259,26 @@ function renderRecords() {
     if (!body) return;
 
     const rows = records.filter(record =>
-        currentUser?.role === "admin" ||
+        isManager() ||
         record.account.email === currentUser?.email
     );
 
     body.innerHTML = rows.map(record => `
         <tr>
+
             <td>
                 ${safe(record.account.name)} /
                 ${safe(record.account.id)}
             </td>
+
             <td>${safe(record.account.department)}</td>
+
             <td>${safe(record.account.program)}</td>
+
             <td>${safe(record.event.title)}</td>
-            <td>${safe(record.status)}</td>
+
+            <td>${safe(statusLabel(record))}</td>
+
         </tr>
     `).join("") || `
         <tr>
@@ -1551,16 +2292,24 @@ function renderRecords() {
 // USER MANAGEMENT
 // =====================================
 
+async function loadUsers() {
+    if (!isAdmin()) return;
+
+    await renderUsers();
+}
+
 async function renderUsers() {
     const body = $("usersBody");
 
-    if (!body) return;
+    if (!body || !isAdmin()) return;
 
     body.innerHTML =
         '<tr><td colspan="6">Loading users...</td></tr>';
 
     try {
-        const data = await apiRequest("api/users.php");
+        const data = await apiRequest(
+            "api/users.php?action=list"
+        );
 
         const users = data.users || [];
 
@@ -1623,7 +2372,27 @@ function renderProfile() {
     if (!container || !currentUser) return;
 
     const picture = currentUser.profile_picture || "";
-    const initial = (currentUser.name || "U").charAt(0).toUpperCase();
+
+    const initial = (currentUser.name || "U")
+        .charAt(0)
+        .toUpperCase();
+
+    const profileFields = isAdmin()
+        ? [
+            ["Name", currentUser.name],
+            ["ID", currentUser.id],
+            ["Email", currentUser.email],
+            ["Department", currentUser.department || "Administration"]
+        ]
+        : [
+            ["Name", currentUser.name],
+            ["ID", currentUser.id],
+            ["Email", currentUser.email],
+            ["Department", currentUser.department],
+            ["Program", currentUser.program],
+            ["Year level", currentUser.year],
+            ["Section", currentUser.section]
+        ];
 
     container.innerHTML = `
         <div class="profile-picture-section">
@@ -1669,22 +2438,42 @@ function renderProfile() {
 
         <div class="profile-information">
 
-            ${[
-                ["Name", currentUser.name],
-                ["ID", currentUser.id],
-                ["Email", currentUser.email],
-                ["Department", currentUser.department],
-                ["Program", currentUser.program],
-                ["Year level", currentUser.year],
-                ["Section", currentUser.section]
-            ].map(([key, value]) => `
+            ${profileFields.map(([key, value]) => `
                 <div class="profile-detail">
-                    <b>${key}:</b> ${safe(value || "—")}
+                    <b>${safe(key)}:</b>
+                    ${safe(value || "—")}
                 </div>
             `).join("")}
 
         </div>
     `;
+
+    container.insertAdjacentHTML("beforeend", `
+        <div class="profile-detail">
+            <label for="profilePhone"><b>Mobile number (for SMS):</b></label>
+            <input id="profilePhone" type="tel" placeholder="09171234567"
+                   value="${safe(currentUser.phone || "")}">
+            <button type="button" class="small-btn" id="savePhoneBtn">Save</button>
+        </div>
+    `);
+
+    on("savePhoneBtn", "click", async () => {
+        const phone = $("profilePhone").value.trim();
+
+        try {
+            const result = await apiRequest(
+                "api/auth.php?action=update_phone",
+                "POST",
+                { phone }
+            );
+
+            currentUser.phone = phone;
+            alert(result.message);
+
+        } catch (error) {
+            alert(error.message);
+        }
+    });
 
     const input = $("profilePictureInput");
 
@@ -1712,9 +2501,7 @@ function renderProfile() {
         }
 
         if (file.size > 2 * 1024 * 1024) {
-            message.textContent =
-                "Image must not exceed 2 MB.";
-
+            message.textContent = "Image must not exceed 2 MB.";
             this.value = "";
             return;
         }
@@ -1726,11 +2513,16 @@ function renderProfile() {
         formData.append("profile_picture", file);
 
         try {
+            const token = await getCsrfToken();
+
             const response = await fetch(
                 "api/upload_profile_picture.php",
                 {
                     method: "POST",
                     credentials: "same-origin",
+                    headers: {
+                        "X-CSRF-Token": token
+                    },
                     body: formData
                 }
             );
@@ -1754,6 +2546,7 @@ function renderProfile() {
             );
 
         } catch (error) {
+            console.error("Profile picture error:", error);
             message.textContent = error.message;
         }
     });
@@ -1783,7 +2576,7 @@ function renderReport() {
             <td>${safe(record.account.year)}</td>
             <td>${safe(record.account.section)}</td>
             <td>${safe(record.event.title)}</td>
-            <td>${safe(record.status)}</td>
+            <td>${safe(statusLabel(record))}</td>
         </tr>
     `).join("") || `
         <tr>
@@ -1811,46 +2604,57 @@ on("filterDepartment", "change", () => {
     if ($("filterProgram")) {
         $("filterProgram").innerHTML =
             '<option value="">All programs</option>' +
-            programs.map(program =>
-                `<option value="${safe(program)}">${safe(program)}</option>`
-            ).join("");
+            programs.map(program => `
+                <option value="${safe(program)}">
+                    ${safe(program)}
+                </option>
+            `).join("");
     }
 });
 
-on("applyFilters", "click", () => {
-    filteredRecords = records.filter(record => {
-        const department = $("filterDepartment")?.value || "";
-        const program = $("filterProgram")?.value || "";
-        const year = $("filterYear")?.value || "";
-        const section = $("filterSection")?.value.trim().toLowerCase() || "";
 
+on("applyFilters", "click", () => {
+    const department = $("filterDepartment")?.value || "";
+    const program = $("filterProgram")?.value || "";
+    const year = $("filterYear")?.value || "";
+
+    const section = $("filterSection")
+        ?.value.trim().toLowerCase() || "";
+
+    filteredRecords = records.filter(record => {
         return (
-            (!department || record.account.department === department) &&
-            (!program || record.account.program === program) &&
-            (!year || record.account.year === year) &&
-            (
-                !section ||
-                String(record.account.section || "").toLowerCase() === section
-            )
+            (!department ||
+                record.account.department === department) &&
+
+            (!program ||
+                record.account.program === program) &&
+
+            (!year ||
+                record.account.year === year) &&
+
+            (!section ||
+                String(record.account.section || "")
+                    .toLowerCase() === section)
         );
     });
 
     if ($("reportBody")) {
-        $("reportBody").innerHTML = filteredRecords.map(record => `
-            <tr>
-                <td>${safe(record.account.name)}</td>
-                <td>${safe(record.account.department)}</td>
-                <td>${safe(record.account.program)}</td>
-                <td>${safe(record.account.year)}</td>
-                <td>${safe(record.account.section)}</td>
-                <td>${safe(record.event.title)}</td>
-                <td>${safe(record.status)}</td>
-            </tr>
-        `).join("") || `
-            <tr>
-                <td colspan="7">No matching records.</td>
-            </tr>
-        `;
+        $("reportBody").innerHTML =
+            filteredRecords.map(record => `
+                <tr>
+                    <td>${safe(record.account.name)}</td>
+                    <td>${safe(record.account.department)}</td>
+                    <td>${safe(record.account.program)}</td>
+                    <td>${safe(record.account.year)}</td>
+                    <td>${safe(record.account.section)}</td>
+                    <td>${safe(record.event.title)}</td>
+                    <td>${safe(statusLabel(record))}</td>
+                </tr>
+            `).join("") || `
+                <tr>
+                    <td colspan="7">No matching records.</td>
+                </tr>
+            `;
     }
 
     showMessage(
@@ -1873,7 +2677,9 @@ function downloadCSV(filename, headers, rows) {
 
     const blob = new Blob(
         ["\uFEFF" + csv],
-        { type: "text/csv;charset=utf-8;" }
+        {
+            type: "text/csv;charset=utf-8;"
+        }
     );
 
     const url = URL.createObjectURL(blob);
@@ -1884,15 +2690,19 @@ function downloadCSV(filename, headers, rows) {
     link.download = filename;
 
     document.body.appendChild(link);
+
     link.click();
+
     link.remove();
 
     URL.revokeObjectURL(url);
 }
 
+
 on("exportReport", "click", () => {
     downloadCSV(
         "attendance-report.csv",
+
         [
             "Name",
             "Department",
@@ -1902,6 +2712,7 @@ on("exportReport", "click", () => {
             "Event",
             "Status"
         ],
+
         filteredRecords.map(record => [
             record.account.name,
             record.account.department,
@@ -1909,14 +2720,16 @@ on("exportReport", "click", () => {
             record.account.year,
             record.account.section,
             record.event.title,
-            record.status
+            statusLabel(record)
         ])
     );
 });
 
+
 on("exportRecords", "click", () => {
     downloadCSV(
         "attendance-records.csv",
+
         [
             "Name",
             "ID",
@@ -1925,17 +2738,173 @@ on("exportRecords", "click", () => {
             "Event",
             "Status"
         ],
+
         records.map(record => [
             record.account.name,
             record.account.id,
             record.account.department,
             record.account.program,
             record.event.title,
-            record.status
+            statusLabel(record)
         ])
     );
 });
 
+
+// =====================================
+// LOAD ANALYTICS
+// =====================================
+
+async function loadAnalytics() {
+    const body = $("analyticsEventBody");
+
+    if (body) {
+        body.innerHTML =
+            '<tr><td colspan="5">Loading analytics...</td></tr>';
+    }
+
+    try {
+        const data = await apiRequest("api/dashboard.php");
+
+        const stats = data.stats || {};
+        const eventSummary = data.event_summary || [];
+
+        const totalAttendance = Number(
+            stats.total_attendance ??
+            stats.total ??
+            0
+        );
+
+        const present = Number(stats.present || 0);
+        const absent = Number(stats.absent || 0);
+
+        const attendanceRate = totalAttendance > 0
+            ? (present / totalAttendance) * 100
+            : 0;
+
+        if ($("analyticsTotalEvents")) {
+            $("analyticsTotalEvents").textContent =
+                eventSummary.length;
+        }
+
+        if ($("analyticsTotalAttendance")) {
+            $("analyticsTotalAttendance").textContent =
+                totalAttendance;
+        }
+
+        if ($("analyticsPresent")) {
+            $("analyticsPresent").textContent = present;
+        }
+
+        if ($("analyticsAbsent")) {
+            $("analyticsAbsent").textContent = absent;
+        }
+
+        if ($("analyticsRate")) {
+            $("analyticsRate").textContent =
+                attendanceRate.toFixed(1) + "%";
+        }
+
+        renderTrends(data.trends || {});
+
+        if (!body) return;
+
+        body.innerHTML = eventSummary.map(event => {
+            const eventPresent = Number(event.present_count || 0);
+            const eventAbsent = Number(event.absent_count || 0);
+
+            const eventTotal = eventPresent + eventAbsent;
+
+            const rate = eventTotal > 0
+                ? (eventPresent / eventTotal) * 100
+                : 0;
+
+            return `
+                <tr>
+                    <td>${safe(event.title)}</td>
+                    <td>${pretty(event.event_date)}</td>
+                    <td>${eventPresent}</td>
+                    <td>${eventAbsent}</td>
+                    <td>${rate.toFixed(1)}%</td>
+                </tr>
+            `;
+        }).join("") || `
+            <tr>
+                <td colspan="5">
+                    No event analytics available yet.
+                </td>
+            </tr>
+        `;
+
+    } catch (error) {
+        console.error("Analytics loading error:", error);
+
+        if (body) {
+            body.innerHTML = `
+                <tr>
+                    <td colspan="5">
+                        Unable to load analytics.
+                    </td>
+                </tr>
+            `;
+        }
+    }
+}
+
+// =====================================
+// ATTENDANCE TRENDS
+// =====================================
+
+function monthName(value) {
+    return new Date(value + "-01T00:00:00").toLocaleDateString("en", {
+        month: "long",
+        year: "numeric"
+    });
+}
+
+function renderTrends(trends) {
+    const container = $("analyticsTrends");
+
+    if (!container) return;
+
+    const sections = [
+        ["month", "Attendance by Month"],
+        ["department", "Attendance by Department"],
+        ["program", "Attendance by Program"],
+        ["year_level", "Attendance by Year Level (Students)"]
+    ];
+
+    container.innerHTML = sections.map(([key, title]) => {
+        const rows = (trends[key] || []).map(row => {
+            const present = Number(row.present_count || 0);
+            const absent = Number(row.absent_count || 0);
+            const late = Number(row.late_count || 0);
+            const total = present + absent;
+            const rate = total ? Math.round(present / total * 100) : 0;
+            const label = key === "month" ? monthName(row.label) : row.label;
+
+            return `
+                <div class="trend-row">
+                    <div class="trend-label">
+                        <span>${safe(label)}</span>
+                        <b>${rate}%</b>
+                    </div>
+                    <div class="trend-track">
+                        <div class="trend-fill" style="width:${rate}%"></div>
+                    </div>
+                    <small>${present} present (${late} late) · ${absent} absent</small>
+                </div>
+            `;
+        }).join("");
+
+        return `
+            <article class="panel">
+                <h3>${title}</h3>
+                ${rows || '<p class="muted">No data yet. Close attendance for an event first.</p>'}
+            </article>
+        `;
+    }).join("");
+}
 
 // =====================================
 // STUDENT AND FACULTY QR SCANNER
@@ -1947,6 +2916,7 @@ on("startScannerBtn", "click", async () => {
             "studentScanMessage",
             "QR Scanner library not loaded. Check your internet connection."
         );
+
         return;
     }
 
@@ -1961,7 +2931,10 @@ on("startScannerBtn", "click", async () => {
         );
 
         await html5QrCode.start(
-            { facingMode: "environment" },
+            {
+                facingMode: "environment"
+            },
+
             {
                 fps: 10,
                 qrbox: {
@@ -1969,6 +2942,7 @@ on("startScannerBtn", "click", async () => {
                     height: 250
                 }
             },
+
             async decodedText => {
                 if (processingQR) return;
 
@@ -1976,10 +2950,12 @@ on("startScannerBtn", "click", async () => {
 
                 try {
                     await processScannedQR(decodedText);
+
                 } finally {
                     processingQR = false;
                 }
             },
+
             () => {}
         );
 
@@ -2001,12 +2977,33 @@ on("startScannerBtn", "click", async () => {
     } catch (error) {
         console.error("Camera error:", error);
 
+        scannerRunning = false;
+        html5QrCode = null;
+
         showMessage(
             "studentScanMessage",
             "Unable to open camera. Allow camera permission and try again."
         );
     }
 });
+
+
+function getCurrentLocation() {
+    return new Promise((resolve, reject) => {
+        if (!navigator.geolocation) {
+            reject(new Error("GPS is not supported by this browser."));
+            return;
+        }
+
+        navigator.geolocation.getCurrentPosition(
+            resolve,
+            () => reject(new Error(
+                "Unable to get your location. Please allow location permission."
+            )),
+            { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+        );
+    });
+}
 
 
 // =====================================
@@ -2016,11 +3013,11 @@ on("startScannerBtn", "click", async () => {
 async function processScannedQR(decodedText) {
     console.log("Scanned QR content:", decodedText);
 
-    // 1. Check if QR contains valid JSON
     let qrData;
 
     try {
         qrData = JSON.parse(decodedText);
+
     } catch (error) {
         console.error("QR JSON error:", error);
 
@@ -2028,24 +3025,23 @@ async function processScannedQR(decodedText) {
             "studentScanMessage",
             "Invalid QR format. Please scan the QR displayed by the organizer."
         );
+
         return;
     }
 
-    // 2. Validate QR information
     if (
         qrData.system !== "CTU Event Attendance" ||
-        !qrData.event_id
+        !qrData.event_id ||
+        !qrData.token
     ) {
-        console.error("Invalid QR data:", qrData);
-
         showMessage(
             "studentScanMessage",
             "Invalid event QR code."
         );
+
         return;
     }
 
-    // 3. Find the event
     const event = events.find(item =>
         Number(item.event_id) === Number(qrData.event_id)
     );
@@ -2055,67 +3051,56 @@ async function processScannedQR(decodedText) {
             "studentScanMessage",
             "Event not found. Please refresh the application."
         );
+
         return;
     }
 
-    // 4. Check logged-in user
-    if (!currentUser || currentUser.role === "admin") {
+    if (!currentUser || isManager()) {
         showMessage(
             "studentScanMessage",
             "Only students and faculty can record attendance."
         );
+
         return;
     }
 
-    // 5. Send attendance to PHP
+    if (Number(event.attendance_closed) === 1) {
+        showMessage(
+            "studentScanMessage",
+            "Attendance for this event is already closed."
+        );
+
+        return;
+    }
+
     try {
-        const response = await fetch(
+        showMessage("studentScanMessage", "Checking your location...");
+
+        const position = await getCurrentLocation();
+
+        const result = await apiRequest(
             "api/attendance.php?action=checkin",
+            "POST",
             {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/json"
-                },
-                credentials: "same-origin",
-                body: JSON.stringify({
-                    event_id: event.event_id
-                })
+                event_id: event.event_id,
+                qr_token: qrData.token,
+                latitude: position.coords.latitude,
+                longitude: position.coords.longitude
             }
         );
 
-        const responseText = await response.text();
+        showMessage(
+            "studentScanMessage",
+            result.message ||
+            "Attendance successfully recorded for " +
+            event.title + "!"
+        );
 
-        console.log("Attendance API response:", responseText);
+        await loadAttendanceRecords();
 
-        let result;
-
-        try {
-            result = JSON.parse(responseText);
-        } catch (error) {
-            throw new Error(
-                "Invalid response from attendance API. Check api/attendance.php."
-            );
-        }
-
-        if (!response.ok || !result.success) {
-            showMessage(
-                "studentScanMessage",
-                result.message || "Unable to record attendance."
-            );
-            return;
-        }
-
-        // 6. Successful attendance
-       showMessage(
-       "studentScanMessage",
-       "Attendance successfully recorded for " +
-       event.title + "!"
-       );
-
-       // Refresh attendance records from database
-       await loadAttendanceRecords();
-
-       await stopCameraScanner();
+        // Stop after a successful scan.
+        // Start the scanner again if another scan is required.
+        await stopCameraScanner();
 
     } catch (error) {
         console.error("QR processing error:", error);
@@ -2129,20 +3114,16 @@ async function processScannedQR(decodedText) {
 
 
 // =====================================
-// STOP CAMERA
+// STOP CAMERA SCANNER
 // =====================================
 
 on("stopScannerBtn", "click", async () => {
     await stopCameraScanner();
 });
 
+
 async function stopCameraScanner() {
-    if (!html5QrCode || !scannerRunning) return;
-
-    try {
-        await html5QrCode.stop();
-        html5QrCode.clear();
-
+    if (!html5QrCode) {
         scannerRunning = false;
 
         if ($("startScannerBtn")) {
@@ -2153,14 +3134,54 @@ async function stopCameraScanner() {
             $("stopScannerBtn").classList.add("hidden");
         }
 
+        return;
+    }
+
+    try {
+        if (scannerRunning) {
+            await html5QrCode.stop();
+        }
+
+        await html5QrCode.clear();
+
     } catch (error) {
         console.error("Scanner stop error:", error);
+
+    } finally {
+        scannerRunning = false;
+        processingQR = false;
+        html5QrCode = null;
+
+        if ($("startScannerBtn")) {
+            $("startScannerBtn").classList.remove("hidden");
+        }
+
+        if ($("stopScannerBtn")) {
+            $("stopScannerBtn").classList.add("hidden");
+        }
     }
 }
 
+// =====================================
+// INSTALLABLE APP (PWA)
+// =====================================
+
+if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => {
+        navigator.serviceWorker.register("sw.js").catch(error => {
+            console.error("Service worker error:", error);
+        });
+    });
+}
 
 // =====================================
 // INITIAL PAGE
 // =====================================
 
-showPage("loginPage");
+document.addEventListener("DOMContentLoaded", () => {
+    showPage("loginPage");
+
+    updateRegistrationType();
+
+    setAccountSelection("user");
+});

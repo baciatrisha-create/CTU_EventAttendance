@@ -6,6 +6,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>CTU-Daanbantayan | Event Attendance</title>
     <link rel="stylesheet" href="style.css">
+        <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#07502f">
+    <link rel="apple-touch-icon" href="images/icon-192.png">
 </head>
 
 <body>
@@ -90,28 +93,33 @@
                     >
 
                     <button
-                        type="button"
-                        class="password-toggle"
-                        data-target="loginPassword"
-                        aria-label="Show password"
-                    >
-                        👁
+                         type="button"
+                         class="password-toggle"
+                         data-target="loginPassword"
+                         aria-label="Show password"
+>
+                        <span class="dot-eye"></span>
                     </button>
                 </div>
 
                 <button class="primary-btn login-submit" type="submit">
-                    Log In
+                Log In
                 </button>
+
+                <div class="forgot-password-line">
+                <a href="#" id="forgotPasswordLink">
+                 Forgot Password?
+                </a>
+                 </div>
             </form>
 
             <p class="register-line" id="registerLine">
                 Don't have an account?
                 <a href="#" id="showRegister">Create Account</a>
             </p>
-        </div>
+                </div>
 
-    </section>
-
+    </section> <!-- CLOSE LOGIN PAGE -->
 
     <!-- REGISTRATION PAGE -->
     <section id="registerPage" class="register-page hidden">
@@ -152,6 +160,11 @@
                         required
                         placeholder="Email address"
                     >
+                </div>
+
+                <div>
+                    <label for="regPhone">Mobile number (optional, for SMS)</label>
+                    <input id="regPhone" type="tel" placeholder="09171234567">
                 </div>
 
                 <div>
@@ -202,9 +215,10 @@
                             type="button"
                             class="password-toggle"
                             data-target="regPassword"
+                            aria-label="Show password"
                         >
-                            Show
-                        </button>
+                           <span class="dot-eye"></span>
+                         </button>
                     </div>
                 </div>
 
@@ -220,12 +234,13 @@
                             placeholder="Re-enter password"
                         >
 
-                        <button
-                            type="button"
-                            class="password-toggle"
-                            data-target="regConfirmPassword"
+                       <button
+                           type="button"
+                           class="password-toggle"
+                           data-target="regConfirmPassword"
+                           aria-label="Show password"
                         >
-                            Show
+                          <span class="dot-eye"></span>
                         </button>
                     </div>
                 </div>
@@ -290,6 +305,10 @@
                     ♙ <span>User Management</span>
                 </button>
 
+                <button type="button" class="nav-link manager-only hidden" onclick="window.open('manage.html')">
+                    ★ <span>Staff &amp; Master List</span>
+                </button>
+
                 <button class="nav-link" data-view="profile">
                     ⚙ <span>My Profile</span>
                 </button>
@@ -326,31 +345,58 @@
 
                 <div class="topbar-right">
 
-                    <div class="notification-wrapper">
+                   
+<div class="notification-wrapper">
 
-                        <button
-                            type="button"
-                            class="notification-btn"
-                            id="notificationBtn"
-                            title="Notifications"
-                        >
-                            <span class="bell-icon">🔔</span>
-                            <span class="notification-dot hidden" id="notificationDot"></span>
-                        </button>
+    <button
+        type="button"
+        class="notification-btn"
+        id="notificationBtn"
+        title="Notifications"
+        aria-label="Open notifications"
+        aria-expanded="false"
+    >
+        <svg
+            class="bell-icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+        >
+            <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/>
+            <path d="M10 21h4"/>
+        </svg>
 
-                        <div class="notification-panel hidden" id="notificationPanel">
+        <span
+            class="notification-dot hidden"
+            id="notificationDot"
+        ></span>
+    </button>
 
-                            <div class="notification-header">
-                                <strong>Notifications</strong>
-                                <button type="button" id="closeNotifications">×</button>
-                            </div>
+    <div class="notification-panel hidden" id="notificationPanel">
 
-                            <div id="notificationList">
-                                <p class="muted">No notifications yet.</p>
-                            </div>
+        <div class="notification-header">
+            <div>
+                <strong>Notifications</strong>
+                <small>Stay updated with campus events</small>
+            </div>
 
-                        </div>
-                    </div>
+            <button
+                type="button"
+                id="closeNotifications"
+                aria-label="Close notifications"
+            >×</button>
+        </div>
+
+        <div id="notificationList">
+            <p class="muted">No notifications yet.</p>
+        </div>
+
+    </div>
+
+</div>
 
                     <div class="user-chip">
                         <span class="user-avatar">A</span>
@@ -364,7 +410,6 @@
                 </div>
             </header>
 
-
             <!-- DASHBOARD VIEW -->
             <section id="dashboardView" class="view">
 
@@ -376,6 +421,20 @@
                         <p>Empowering CTU Students Through Education</p>
                     </div>
                 </div>
+
+                <!-- TODAY'S EVENT (students and faculty) -->
+                <article id="todayCard" class="panel today-card hidden">
+                    <div>
+                        <small class="today-label">HAPPENING TODAY</small>
+                        <h2 id="todayTitle"></h2>
+                        <p id="todayInfo" class="muted"></p>
+                        <p id="todayStatus" class="today-status"></p>
+                    </div>
+
+                    <button type="button" class="primary-btn" id="todayScanBtn">
+                        Scan now
+                    </button>
+                </article>
 
                 <div class="stat-grid">
 
@@ -414,12 +473,18 @@
 
                         <div id="miniCalendar" class="mini-calendar"></div>
 
+                        <p class="calendar-legend">
+                            <span><i class="dot att-present-dot"></i> Attended</span>
+                            <span><i class="dot att-absent-dot"></i> Absent</span>
+                            <span><i class="dot event-dot"></i> Event</span>
+                        </p>
+
                     </article>
 
                     <article class="panel recent-panel">
 
                         <div class="panel-heading">
-                            <h2>Recent Events</h2>
+                            <h2>Upcoming Events</h2>
                             <button class="small-btn" data-go="calendar">
                                 View all
                             </button>
@@ -435,7 +500,7 @@
 
                     <div class="panel-heading">
                         <h2>Attendance Overview</h2>
-                        <span class="muted">Demo summary</span>
+                        <span class="muted">Based on attendance records</span>
                     </div>
 
                     <div class="overview-content">
@@ -467,8 +532,37 @@
                     </div>
                 </article>
 
-            </section>
+                <!-- MY ATTENDANCE (students and faculty) -->
+                <article id="myAttendancePanel" class="panel hidden">
 
+                    <div class="panel-heading">
+                        <h2>My Attendance</h2>
+                        <button class="small-btn" data-go="records">
+                            View all
+                        </button>
+                    </div>
+
+                    <div id="mySummary" class="summary-chips"></div>
+
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Event</th>
+                                    <th>Date</th>
+                                    <th>Time In</th>
+                                    <th>Time Out</th>
+                                    <th>Status</th>
+                                </tr>
+                            </thead>
+
+                            <tbody id="myHistoryBody"></tbody>
+                        </table>
+                    </div>
+
+                </article>
+
+            </section>
 
             <!-- EVENT CALENDAR VIEW -->
             <section id="calendarView" class="view hidden">
@@ -513,6 +607,22 @@
                         <div>
                             <label for="eventDate">Date</label>
                             <input id="eventDate" type="date" required>
+                        </div>
+
+                        <div>
+                            <label for="eventStart">Start time</label>
+                            <input id="eventStart" type="time" required>
+                        </div>
+
+                        <div>
+                            <label for="eventGrace">Late after (grace period)</label>
+                            <select id="eventGrace">
+                                <option value="0">No grace period</option>
+                                <option value="5">5 minutes</option>
+                                <option value="10">10 minutes</option>
+                                <option value="15" selected>15 minutes</option>
+                                <option value="30">30 minutes</option>
+                            </select>
                         </div>
 
                         <div>
@@ -705,6 +815,24 @@
 
                         <div id="studentScanMessage"></div>
 
+<!-- TIME IN / TIME OUT DISPLAY -->
+<div class="attendance-time-card">
+
+    <h3>My Attendance Time</h3>
+
+    <div class="attendance-time-row">
+        <span>Time In</span>
+        <strong id="displayTimeIn">Not recorded</strong>
+    </div>
+
+    <div class="attendance-time-row">
+        <span>Time Out</span>
+        <strong id="displayTimeOut">Not recorded</strong>
+    </div>
+
+</div>
+
+
                     </article>
 
                 </div>
@@ -754,6 +882,65 @@
 
                     <h2>Attendance Reports</h2>
 
+<!-- ANALYTICS SUMMARY -->
+<div class="analytics-grid">
+
+    <div class="analytics-card">
+        <h3>Total Events</h3>
+        <strong id="analyticsTotalEvents">0</strong>
+    </div>
+
+    <div class="analytics-card">
+        <h3>Total Attendance</h3>
+        <strong id="analyticsTotalAttendance">0</strong>
+    </div>
+
+    <div class="analytics-card">
+        <h3>Present</h3>
+        <strong id="analyticsPresent">0</strong>
+    </div>
+
+    <div class="analytics-card">
+        <h3>Absent</h3>
+        <strong id="analyticsAbsent">0</strong>
+    </div>
+
+    <div class="analytics-card">
+        <h3>Attendance Rate</h3>
+        <strong id="analyticsRate">0%</strong>
+    </div>
+
+</div>
+
+<!-- EVENT ATTENDANCE SUMMARY -->
+<article class="panel analytics-event-panel">
+
+    <h3>Event Attendance Summary</h3>
+
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>Event</th>
+                    <th>Date</th>
+                    <th>Present</th>
+                    <th>Absent</th>
+                    <th>Attendance Rate</th>
+                </tr>
+            </thead>
+
+            <tbody id="analyticsEventBody">
+                <tr>
+                    <td colspan="5">Loading analytics...</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+</article>
+
+<!-- ATTENDANCE TRENDS -->
+<div id="analyticsTrends"></div>
                     <div class="filter-grid">
 
                         <select id="filterDepartment">

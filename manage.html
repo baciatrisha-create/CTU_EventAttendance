@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Staff and Master List | CTU Event Attendance</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main style="max-width:900px;margin:auto;padding:16px">
+    <h1>Staff and Master List</h1>
+    <p id="msg" role="status"><b></b></p>
+
+    <article class="panel">
+        <h2>My Events</h2>
+        <div class="table-wrap"><table><tbody id="eventRows"></tbody></table></div>
+    </article>
+
+    <div id="adminOnly" class="hidden">
+        <article class="panel">
+            <h2>Add Admin, Organizer, or Adviser</h2>
+            <form id="staffForm" class="event-form">
+                <div><label>Employee ID</label><input name="school_id" required></div>
+                <div><label>Full name</label><input name="full_name" required></div>
+                <div><label>Email</label><input name="email" type="email" required></div>
+                <div><label>Temporary password</label><input name="password" type="password" minlength="8" required autocomplete="new-password"></div>
+                <div><label>Role</label>
+                    <select name="role">
+                        <option value="organizer">Organizer</option>
+                        <option value="adviser">Adviser</option>
+                        <option value="admin">Administrator</option>
+                    </select>
+                </div>
+                <button class="primary-btn">Create account</button>
+            </form>
+            <div class="table-wrap"><table><tbody id="staffRows"></tbody></table></div>
+        </article>
+
+        <article class="panel">
+            <h2>Assign Staff to Events</h2>
+            <form id="assignForm" class="event-form">
+                <div><label>Event</label><select name="event_id" id="assignEvent" required></select></div>
+                <div><label>Organizer or adviser</label><select name="user_id" id="assignUser" required></select></div>
+                <button class="primary-btn">Assign</button>
+            </form>
+            <div class="table-wrap"><table><tbody id="assignRows"></tbody></table></div>
+        </article>
+
+        <article class="panel">
+            <h2>Student Master List</h2>
+            <p>CSV columns: <b>school_id,last_name</b>. <span id="count"></span></p>
+            <input type="file" id="csvFile" accept=".csv">
+        </article>
+    </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const safe = v => String(v ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const say = text => { $("msg").textContent = text; };
+
+async function api(url, body) {
+    const options = { credentials: "same-origin", cache: "no-store" };
+
+    if (body) {
+        const csrf = await (await fetch("api/auth.php?action=csrf")).json();
+        options.method = "POST";
+        options.headers = { "Content-Type": "application/json", "X-CSRF-Token": csrf.csrf_token };
+        options.body = JSON.stringify(body);
+    }
+
+    const data = await (await fetch(url, options)).json();
+    if (!data.success) throw new Error(data.message);
+    return data;
+}
+
+const button = (label, action, a, b = "") =>
+    `<button class="small-btn" data-action="${action}" data-a="${safe(a)}" data-b="${safe(b)}">${label}</button>`;
+
+async function load() {
+    const d = await api("api/manage.php?action=overview");
+
+    $("eventRows").innerHTML = d.events.map(e => `<tr>
+        <td>${safe(e.title)}</td><td>${safe(e.event_date)}</td>
+        <td>${Number(e.attendance_closed) ? "Closed" : button("Close attendance", "close", e.event_id)}</td>
+    </tr>`).join("") || "<tr><td>No events assigned.</td></tr>";
+
+    if (d.role !== "admin") return;
+
+    $("adminOnly").classList.remove("hidden");
+
+    $("staffRows").innerHTML = d.staff.map(s => `<tr>
+        <td>${safe(s.full_name)}</td><td>${safe(s.email)}</td><td>${safe(s.role)}</td>
+        <td>${Number(s.user_id) === d.my_id ? "(you)" : button("Delete", "delete", s.user_id)}</td>
+    </tr>`).join("");
+
+    $("assignEvent").innerHTML = d.events.map(e =>
+        `<option value="${safe(e.event_id)}">${safe(e.title)}</option>`).join("");
+
+    $("assignUser").innerHTML = d.staff.filter(s => s.role !== "admin").map(s =>
+        `<option value="${safe(s.user_id)}">${safe(s.full_name)} (${safe(s.role)})</option>`).join("");
+
+    $("assignRows").innerHTML = d.assignments.map(x => `<tr>
+        <td>${safe(x.title)}</td><td>${safe(x.full_name)}</td>
+        <td>${button("Remove", "unassign", x.event_id, x.user_id)}</td>
+    </tr>`).join("");
+
+    $("count").textContent = d.masterlist_count + " student(s) on the list.";
+}
+
+async function run(url, body) {
+    try {
+        const result = await api(url, body);
+        say(result.message);
+        await load();
+        return true;
+    } catch (error) {
+        say(error.message);
+        alert(error.message);
+        return false;
+    }
+}
+
+for (const [form, action] of [["staffForm", "create_staff"], ["assignForm", "assign"]]) {
+    $(form).addEventListener("submit", async event => {
+        event.preventDefault();
+        const body = Object.fromEntries(new FormData(event.target));
+        if (await run("api/manage.php?action=" + action, body) && form === "staffForm") $(form).reset();
+    });
+}
+
+document.addEventListener("click", event => {
+    const { action, a, b } = event.target.dataset;
+    if (!action || !confirm("Are you sure?")) return;
+
+    if (action === "close") run("api/attendance.php?action=close", { event_id: a });
+    if (action === "delete") run("api/manage.php?action=delete_staff", { user_id: a });
+    if (action === "unassign") run("api/manage.php?action=unassign", { event_id: a, user_id: b });
+});
+
+$("csvFile").addEventListener("change", async event => {
+    const file = event.target.files[0];
+    if (file) await run("api/manage.php?action=import", { csv: await file.text() });
+    event.target.value = "";
+});
+
+load().catch(error => say(error.message + " Log in on the main page first."));
+</script>
+</body>
+</html>
