@@ -7,7 +7,7 @@ $isLocal  = getenv('MYSQLHOST') === false;
 $host     = getenv('MYSQLHOST')     ?: ($isLocal ? 'mysql.railway.internal' : '');
 $dbname   = getenv('MYSQL_DATABASE') ?: ($isLocal ? 'ctu_eventattendance' : '');
 $username = getenv('MYSQLUSER')     ?: ($isLocal ? 'root' : '');
-$password = getenv('MYSQLPASSWORD') ?: '';
+$password = getenv('MYSQLPASSWORD') ?: ($isLocal ? 'pqUEHLfYaXyRlfdmzKqHnmyEVOIGYWGn' : '');
 $port     = (int)(getenv('MYSQLPORT') ?: 3306);
 
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
