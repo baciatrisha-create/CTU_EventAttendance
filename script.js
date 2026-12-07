@@ -1,4 +1,3 @@
-
 // =====================================
 // CTU-DAANBANTAYAN EVENT ATTENDANCE SYSTEM
 // CLEANED AND FIXED JAVASCRIPT
@@ -160,7 +159,6 @@ function isStudent() {
 // =====================================
 
 // Is this event meant for the person who is logged in?
-// (Same rules as the server. Admins and staff see every event.)
 function isEventForMe(event) {
     if (!currentUser || isManager()) return true;
 
