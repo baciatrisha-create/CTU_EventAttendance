@@ -3,12 +3,49 @@ declare(strict_types=1);
 
 date_default_timezone_set('Asia/Manila');
 
-$isLocal  = getenv('MYSQLHOST') === false;
-$host     = getenv('MYSQLHOST')     ?: ($isLocal ? 'mysql.railway.internal' : '');
-$dbname   = getenv('MYSQLDATABASE') ?: ($isLocal ? 'ctu_eventattendance' : '');
-$username = getenv('MYSQLUSER')     ?: ($isLocal ? 'root' : '');
-$password = getenv('MYSQLPASSWORD') ?: ($isLocal ? 'pqUEHLfYaXyRlfdmzKqHnmyEVOIGYWGn' : '');
-$port     = (int)(getenv('MYSQLPORT') ?: 3306);
+$readEnv = static function (string ...$names): ?string {
+    foreach ($names as $name) {
+        $value = getenv($name);
+
+        if ($value !== false && $value !== '') {
+            return $value;
+        }
+    }
+
+    return null;
+};
+
+$host = $readEnv('MYSQLHOST', 'MYSQL_HOST');
+$dbname = $readEnv('MYSQLDATABASE', 'MYSQL_DATABASE');
+$username = $readEnv('MYSQLUSER', 'MYSQL_USER');
+$password = $readEnv('MYSQLPASSWORD', 'MYSQL_PASSWORD');
+$portValue = $readEnv('MYSQLPORT', 'MYSQL_PORT') ?? '3306';
+
+$missingSettings = [];
+foreach ([
+    'MYSQLHOST' => $host,
+    'MYSQLDATABASE' => $dbname,
+    'MYSQLUSER' => $username,
+    'MYSQLPASSWORD' => $password
+] as $setting => $value) {
+    if ($value === null) {
+        $missingSettings[] = $setting;
+    }
+}
+
+if (!ctype_digit($portValue) || (int)$portValue < 1 || (int)$portValue > 65535) {
+    $missingSettings[] = 'MYSQLPORT';
+}
+
+if ($missingSettings) {
+    error_log('DB configuration error: missing or invalid settings: ' . implode(', ', $missingSettings));
+    http_response_code(500);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode(['success' => false, 'message' => 'Database configuration is incomplete.']);
+    exit;
+}
+
+$port = (int)$portValue;
 
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 
