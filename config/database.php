@@ -5,7 +5,7 @@ date_default_timezone_set('Asia/Manila');
 
 $isLocal  = getenv('MYSQLHOST') === false;
 $host     = getenv('MYSQLHOST')     ?: ($isLocal ? 'mysql.railway.internal' : '');
-$dbname   = getenv('MYSQL_DATABASE') ?: ($isLocal ? 'ctu_eventattendance' : '');
+$dbname   = getenv('MYSQLDATABASE') ?: ($isLocal ? 'railway' : '');
 $username = getenv('MYSQLUSER')     ?: ($isLocal ? 'root' : '');
 $password = getenv('MYSQLPASSWORD') ?: ($isLocal ? 'pqUEHLfYaXyRlfdmzKqHnmyEVOIGYWGn' : '');
 $port     = (int)(getenv('MYSQLPORT') ?: 3306);
